@@ -1,97 +1,158 @@
-# Data Fusion
+﻿# Data Fusion
 
-Python 與 PostgreSQL 的資料整合專案。
+Import local CSV files into PostgreSQL with pandas and SQLAlchemy, automatic encoding detection, and import history tracking.
 
-Repository: https://github.com/icsie/datafusion
+## Features
 
-## 目錄
+- Detect CSV encodings, including Big5/CP950, and create UTF-8 copies before importing.
+- Use each filename as its table name and Excel-style column names (`a`, `b`, ..., `z`, `aa`, `ab`, ...).
+- Skip previously imported filenames and record import timestamps and dimensions.
+- Commit each file independently, rolling back failed imports without overwriting existing tables.
+- Set up a Python virtual environment from PowerShell and run imports through a batch file.
+
+## Requirements
+
+- Windows with PowerShell
+- Python 3.10 or later
+- PostgreSQL and pgAdmin
+- Internet access to install Python dependencies
+
+## Repository structure
 
 ```text
 datafusion/
-├── data/                 # 本機資料，不納入 Git
-├── sql/
-│   └── create_db.sql     # 手動建立 PostgreSQL 資料庫、帳號與授權
-├── .env.example          # 環境參數範例
-├── .env.local            # 自行複製建立，不納入 Git
-├── .gitignore
-└── README.md
+|-- data/                  # Local CSV files; excluded from Git
+|   `-- utf8/              # Generated UTF-8 copies; excluded from Git
+|-- sql/
+|   |-- create_db.sql      # Manual database, role, and privilege setup
+|   `-- create_table.sql   # Manual import history table setup
+|-- .env.example           # Example connection and encoding settings
+|-- .env.local             # Local settings; excluded from Git
+|-- .gitignore
+|-- import_data.py         # CSV importer
+|-- requirements.txt       # Python dependencies
+|-- run.bat                # Run imports with the virtual environment
+|-- venv.ps1               # Create/activate the environment and install dependencies
+`-- README.md
 ```
 
-`data/` 已加入 `.gitignore`；Git 不會追蹤此目錄及其中檔案。新複製專案時請自行建立此目錄。
+## Setup
 
-## 本機環境
+### 1. Configure local settings
 
-準備 Python 3、PostgreSQL 與 pgAdmin。可在 PowerShell 建立虛擬環境：
+Open PowerShell in the project directory. In VS Code, press **Ctrl+`** to open the integrated terminal.
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
 Copy-Item .env.example .env.local
+New-Item -ItemType Directory -Path data -Force
 ```
 
-自行修改 `.env.local`，將 `PGPASSWORD` 設為 SQL 建立帳號時使用的密碼。`import_data.py` 會載入專案目錄中的 `.env.local`；已設定的程序環境變數優先。套件依賴列於 `requirements.txt`。
+Edit `.env.local` with your PostgreSQL connection settings. Use the same password when creating the application role in the next step. Existing process environment variables take precedence over `.env.local`.
 
-| 參數 | 範例 | 用途 |
+| Variable | Example | Description |
 | --- | --- | --- |
-| `PGHOST` | `localhost` | PostgreSQL 主機 |
-| `PGPORT` | `5432` | 連線埠 |
-| `PGDATABASE` | `datafusion` | 資料庫名稱 |
-| `PGUSER` | `datafusion_app` | 應用程式帳號 |
-| `PGPASSWORD` | `replace_with_a_strong_unique_password` | 請更換為自己的密碼 |
-| `PGSSLMODE` | `prefer` | 本機連線範例；遠端依伺服器 TLS 設定調整 |
+| `PGHOST` | `localhost` | PostgreSQL hostname |
+| `PGPORT` | `5432` | PostgreSQL port |
+| `PGDATABASE` | `datafusion` | Database name |
+| `PGUSER` | `datafusion_app` | Application role |
+| `PGPASSWORD` | `replace_with_a_strong_unique_password` | Replace with your own password |
+| `PGSSLMODE` | `prefer` | Local connection example; configure for your server's TLS requirements |
+| `CSV_ENCODING` | `auto` | Automatic detection, or an explicit encoding such as `cp950` or `big5` |
 
-## 在 pgAdmin 手動建立資料庫
+### 2. Initialize PostgreSQL manually
 
-`sql/create_db.sql` 僅供手動執行，不會自動執行。這是首次初始化腳本，重複執行會因帳號、資料庫或 schema 已存在而失敗。
+SQL scripts are provided for manual execution in pgAdmin. Neither the environment setup nor the importer executes these scripts.
 
-1. 以具有建庫、建角色權限的管理帳號連線 PostgreSQL。
-2. 開啟 `postgres` 資料庫的 Query Tool，載入 `sql/create_db.sql`。
-3. 修改 Block A 的範例密碼。開啟 auto-commit，逐一選取並執行 Block A 的各個 SQL statement；`CREATE DATABASE` 不可包在 transaction 中執行。
-4. 重新整理資料庫清單，以同一管理帳號開啟 **datafusion** 資料庫的新 Query Tool。
-5. 在此新視窗僅選取並執行 Block B。請勿一次執行整份 SQL。
-6. 使用 `.env.local` 中的 `datafusion_app` 帳號測試連線。
+1. Connect to PostgreSQL with an administrator that can create databases and roles.
+2. Open Query Tool for the existing `postgres` database and load `sql/create_db.sql`.
+3. Replace the sample password in **Block A**. Enable auto-commit and execute each statement in that block separately. `CREATE DATABASE` cannot run inside a transaction.
+4. Refresh the database list and open a new Query Tool connected to **datafusion**, using the same administrator.
+5. Execute only **Block B** in that window. Do not execute the entire script against either database.
+6. In the **datafusion** Query Tool, execute `sql/create_table.sql` to create `public.import_history` and grant the required access.
 
-資料庫由執行建庫指令的管理帳號擁有；應用程式帳號不具有 superuser、建庫或建角色權限。目前僅使用既有的 `public` schema，預設 `search_path` 為 `public`，不建立新 schema。
+`create_db.sql` is a one-time setup script; it is not safe to rerun in full after the database and role exist. `create_table.sql` can be rerun to grant access and create a missing history table; it does not migrate an existing table definition.
 
-Block B 授予 `datafusion_app` 對資料庫內所有現有非系統 schema 的 `USAGE`、`CREATE`，以及其中資料表、sequence 與 routine 的全部可授予權限。系統 schema 不在授權範圍內。授權不會轉移物件所有權；修改或刪除其他角色擁有的物件仍須具備擁有者權限。
+The administrator retains database ownership. The application role has no superuser, database creation, or role creation privileges. Imports use the existing `public` schema; no additional schemas are created.
 
-預設權限涵蓋執行 Block B 的管理帳號日後在這些 schema 建立的資料表、sequence、function 與型別；其他建物件角色須另行設定預設權限。若日後新增 schema，須重新執行 Block B 的授權區塊。
+Block B grants access to all existing non-system schemas and their tables, sequences, and routines. Default privileges apply to future objects created by the administrator executing that block. Other object-creating roles require their own default privilege settings, and newly added schemas require additional grants. Grants do not transfer ownership or permit altering and dropping objects owned by another role.
 
-## Git 忽略規則
-
-忽略本機資料 `/data/`、`.env.local` 等環境檔、Python 虛擬環境、快取、建置產物、PostgreSQL 備份及本機密碼檔。`.env.example` 保留於版本控制，僅放範例值。
-
-## 匯入 CSV
-
-1. 先依上述步驟手動建立資料庫，再於 pgAdmin 的 **datafusion** Query Tool 手動執行 `sql/create_table.sql`，建立 `public.import_history(file, tb, imported_at, rows, cols)`。
-2. 建立並修改 `.env.local`，將 CSV 放在專案的 `data/` 目錄。程式只處理此目錄直接包含的 `.csv` 檔案，不遞迴子目錄。
-3. 在 VS Code 按 **Ctrl+`** 開啟終端機，執行：
-
-```powershell
-.\run.bat
-```
-
-首次使用請先在 PowerShell 執行以下指令，再執行 `run.bat`：
+### 3. Prepare the Python environment
 
 ```powershell
 .\venv.ps1
+```
+
+This creates `.venv` if needed, activates it in the current PowerShell session, and installs `requirements.txt`. Run it again after dependencies change. To activate an existing environment without reinstalling dependencies:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+If your PowerShell execution policy blocks local scripts, you can allow them for the current session, subject to your organization's policy:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+```
+
+## Import CSV files
+
+Place CSV files directly in `data/`, then run:
+
+```powershell
 .\run.bat
 ```
 
-`venv.ps1` 會建立 `.venv`（若尚未存在）、在目前 PowerShell 啟用虛擬環境，並安裝 `requirements.txt`。需預先安裝 Python 3.10 以上；安裝套件需要網路。日後開啟新終端機可再次執行 `venv.ps1`，或只用 `.\.venv\Scripts\Activate.ps1` 啟用既有環境。
+`run.bat` uses `.venv\Scripts\python.exe` directly. It does not create the environment, install dependencies, or require prior activation. You can also run `python import_data.py` in an activated environment.
 
-`run.bat` 直接使用 `.venv\Scripts\python.exe` 執行匯入，不建立環境或安裝套件，因此也可在未啟用環境的終端機執行。若 PowerShell 的執行原則阻擋腳本，可在你允許的情況下先執行 `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned`，僅影響目前 PowerShell 工作階段。
+### Input and encoding
 
-每個 CSV 必須有標題列、使用逗號分隔。`CSV_ENCODING=auto` 時先檢查 UTF-8，再偵測其他編碼（含 Big5／CP950），以嚴格解碼避免靜默替換無法辨識的字元。編碼偵測可能有歧義；若結果不正確，請在 `.env.local` 設定 `CSV_ENCODING=cp950` 或 `big5` 等已知編碼。既有 `.env.local` 若仍為 `utf-8-sig`，請自行改為 `auto`。
+- Files must use comma delimiters and include a header row. The header is consumed as column metadata and is not imported as a data row.
+- Only files directly inside `data/` with a `.csv` extension are processed; subdirectories are excluded.
+- With `CSV_ENCODING=auto`, the importer first checks UTF-8, then detects other encodings, including Big5/CP950. Decoding is strict; invalid characters are not silently replaced.
+- Encoding detection can be ambiguous. Set an explicit encoding such as `CSV_ENCODING=cp950` when the detected result is incorrect.
+- Each pending file is converted to UTF-8 without a BOM at `data/utf8/<filename>` before pandas reads it. Original files remain unchanged. Generated copies may remain after a failed import and are overwritten on retry.
+- The complete file is loaded into memory. Ensure sufficient memory is available for your input files.
 
-尚未匯入的 CSV 會先轉為 UTF-8（無 BOM）並寫入 `data/utf8/` 同名副本，再由 pandas 讀取；原始檔保留不變。副本可能在匯入失敗時保留，重試會覆寫。歷史紀錄已存在的檔案仍直接略過，不重新轉碼。子目錄不會被當成新的匯入來源。
+### Table and column names
 
-pandas 推斷欄位型別，SQLAlchemy 將各檔案寫入 `public` 下獨立資料表。表名使用檔名去掉 `.csv`，例如 `p26a.csv` 匯入為 `public.p26a`，保留大小寫；含大寫或特殊字元的表名在手寫 SQL 中需使用雙引號。表名不得超過 63 個 UTF-8 bytes，且 `import_history` 為保留名稱。CSV 第一列仍視為標題、不匯入為資料；資料表欄位改按 Excel 規則依序命名為 `a`、`b`、…、`z`、`aa`、`ab`，不使用原始標題。
+Each table is created in `public`, using the filename without its extension. For example, `p26a.csv` becomes `public.p26a`. Filename spelling and case are preserved; handwritten SQL must double-quote names containing uppercase letters or special characters.
 
-既有資料表不會自動更名，匯入歷史已存在的檔案仍會略過。整個 CSV 會載入記憶體，請確認可用記憶體足夠。新增編碼偵測套件後，請先執行 `.\venv.ps1` 更新依賴。
+Table names must fit within PostgreSQL's 63-byte UTF-8 identifier limit. `import_history` is reserved for the import log. Existing destination tables are never overwritten.
 
-`import_history.file` 記錄包含副檔名的檔名，`tb` 記錄資料表名稱，`imported_at` 由資料庫記錄匯入時間，`rows`、`cols` 記錄 DataFrame 的列數與欄數。相同檔名已存在時直接略過，即使檔案內容已變更；重新命名則視為新檔案。
+Columns are renamed by position using lowercase Excel-style names: `a`, `b`, ..., `z`, `aa`, `ab`, and so on. Original CSV headers are not stored as database column names. pandas infers the data types.
 
-每個檔案的建表、寫入及紀錄使用同一筆 transaction，失敗時一起回滾，繼續處理其他檔案；任一失敗會回傳非零結束碼。既有目標資料表不會被覆蓋。若只刪除歷史紀錄而保留目標表，重新匯入會失敗，需自行處理該表後再執行。
+### Import history and retries
 
-以上 SQL、虛擬環境建立、套件安裝及匯入均由你手動執行。
+`public.import_history` records each successful import:
+
+| Column | Description |
+| --- | --- |
+| `file` | Original filename, including its extension; primary key |
+| `tb` | Destination table name; unique |
+| `imported_at` | Timestamp generated by PostgreSQL |
+| `rows` | Number of imported DataFrame rows |
+| `cols` | Number of imported DataFrame columns |
+
+A filename already in the history is skipped, even if its contents have changed. Renaming a file makes it a new import. Previously imported files are not reconverted, and existing tables are not automatically renamed.
+
+Table creation, data insertion, and history insertion share one transaction per file. A failed import is rolled back, and processing continues with the remaining files. Concurrent importers are serialized through a lock on the history table. The process returns a nonzero exit code if any import fails.
+
+Deleting a history entry alone does not enable reimporting into an existing destination table. Review and handle both the history entry and destination table before retrying.
+
+## Troubleshooting
+
+**Connection failure:** Check the reported host, port, database, user, and PostgreSQL error. Verify that PostgreSQL is running and that credentials, `pg_hba.conf`, and SSL settings permit the connection. Check for terminal environment variables overriding `.env.local`. Do not share passwords when reporting errors.
+
+**Permission denied for schema public:** Connect to **datafusion** in pgAdmin as the database/schema owner or an administrator and execute:
+
+```sql
+GRANT USAGE, CREATE ON SCHEMA public TO datafusion_app;
+```
+
+**Missing import history table:** Execute `sql/create_table.sql` manually against **datafusion**.
+
+**Incorrectly decoded text:** Set `CSV_ENCODING` to the known source encoding and retry a file that has not yet been imported.
+
+## Local files and version control
+
+Git excludes `data/`, `.env.local` and other local environment files, virtual environments, Python caches, build artifacts, PostgreSQL backups, and local password files. `.env.example` is tracked and must contain example values only. Create `data/` locally after cloning the repository.

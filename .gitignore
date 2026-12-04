@@ -1,5 +1,6 @@
 # Local data and secrets
 /data/
+/fusion_sql/
 .env
 .env.*
 !.env.example
